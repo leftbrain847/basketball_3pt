@@ -1,31 +1,14 @@
-# PROJECT_NAME
+# basketball_3pt
 
-One line: what this does and who it's for.
+Phone-first 3-point contest. Five racks (corner, wing, top, wing, corner), five balls each with a 2-point money ball, 30 seconds per rack. Swipe up on the big meter and release in the sweet spot: too light is short, too far is long, sideways drift aims left or right. Easy colors the sweet spot; Normal shows it faintly and jitters it; Hard shows only a tick.
+
+All tunables (racks, timer mode, sweet spot, difficulty windows) live in the `CONFIG` object in `index.html`.
 
 ## Run
-```
-# exact commands from a clean clone
-```
+Open `index.html` in a browser. No build, no outside loads.
 
 ## Test
-```
-# exact test command (CI runs the same thing)
-```
+`node --test` (plays full games through the logic block in `index.html`).
 
 ## Deployed
-- Live: (link)
-- Day snapshot: `YYYY-MM-DD - Project` (frozen; never edited)
-- Living version: `live/Project.html` (updated by every later change)
-
-## Ship a sprint day
-Set `project` in `sprint.config.json`, then freeze the day's page:
-```
-node scripts/snapshot.mjs <page.html>            # private
-node scripts/snapshot.mjs <page.html> --public   # opts in to the public sprint site
-```
-Commit `snapshots/` and merge the PR to `main` the same day, before midnight ET: the index's nightly refresh reads only `main`, so a snapshot left in an open PR is a lost day. Then prove it landed from an index_engine checkout: `python tools/check_day.py OWNER/REPO --project "Project" --public` must say `OK`. Public pages still have to pass the refresh's UAT and secret scan.
-
-After the day, changes refresh the living version instead (never a new snapshot):
-```
-node scripts/snapshot.mjs <page.html> --live    # live/<Project>.html; the homepage tile opens it
-```
+Sprint day 2026-12-18: `snapshots/2026-12-18 - 3-Point Contest.html` (public).
