@@ -158,12 +158,20 @@ const VIEW = {
   arcFt: 5.5, ballR: 0.39, nearZ: 0.6,
   hoop: { x: 0, y: 10, z: 5.25, r: 0.75 },
   board: { x: 3, y0: 9, y1: 12.5, z: 4 },
-  net: { drop: 1.5, bottomR: 0.42, strands: 12 },
+  net: { drop: 1.5, bottomR: 0.42, strands: 16 },
+  trail: 7,
   swipeTopFrac: 0.30,
 };
+const ARENA = {
+  lights: 9, crowdRows: 16, plankFt: 1.25,
+  glossSpots: [[-14, 10], [0, 14], [14, 10], [-9, 30], [9, 30], [0, 40]],
+};
 const COLORS = {
-  arenaTop: '#07080b', arenaBottom: '#1b1f2a', crowd: ['#3a3f4d', '#4b3a3a', '#2f4a5a', '#5a4b2f', '#46464f', '#6b2f2f'],
-  apron: '#7a4a24', wood: '#d19a5b', woodDark: '#b97f42', plank: 'rgba(90,50,20,.18)', paint: '#a8542a',
+  skin: ['#f1c7a5', '#d9a27c', '#a86f4c', '#7a4a2e', '#4e2f1e'], logo: '#ff7a1a',
+  led: ['#0f2d6b', '#123a85', '#ff7a1a', '#0f2d6b', '#1b1b25', '#c2410c'],
+  paddingTop: '#2549b8', rimDark: '#8a2206',
+  arenaTop: '#07080b', arenaBottom: '#1b1f2a', crowd: ['#2b3a67', '#6b2f2f', '#2f5a4a', '#5a4b2f', '#46464f', '#c2410c', '#1d4ed8', '#e5e7eb'],
+  apron: '#5a3418', wood: '#d9a466', woodDark: '#cf975a', plank: 'rgba(90,50,20,.18)', paint: '#a8542a',
   line: 'rgba(255,248,235,.92)', board: 'rgba(225,238,255,.55)', boardEdge: '#f4f6fa', square: '#ff5a1f',
   rim: '#ff4d1a', net: 'rgba(255,255,255,.85)', pole: '#2a2f3a', padding: '#1d4ed8',
   ball: '#ff7a1a', ballDark: '#a8430a', seam: '#2a1205', money: '#ffffff', moneyRed: '#d62839', moneyBlue: '#1d4ed8',
@@ -237,48 +245,105 @@ const arcPts = (cx, cz, r, a0, a1, n = 40, y = 0) =>
 // ---- static scene (drawn once per rack/resize) ----
 function drawStatic() {
   bg.width = W * DPR; bg.height = H * DPR; const c = bgx; c.setTransform(DPR, 0, 0, DPR, 0, 0);
+  let seed = 7 + state.rack * 13; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  // arena: dark bowl, rafters, ceiling lights
   const g = c.createLinearGradient(0, 0, 0, cam.cy);
   g.addColorStop(0, COLORS.arenaTop); g.addColorStop(1, COLORS.arenaBottom);
   c.fillStyle = g; c.fillRect(0, 0, W, H);
-  // crowd: seeded dots in tiers, screen space (camera never moves within a rack)
-  let seed = 7 + state.rack * 13; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let row = 0; row < 14; row++) {
-    const y = cam.cy - 8 - row * (cam.cy * 0.045), sz = Math.max(2, 7 - row * 0.35);
-    for (let x = -10; x < W + 10; x += sz * 1.9) {
-      c.fillStyle = COLORS.crowd[(rnd() * COLORS.crowd.length) | 0]; c.globalAlpha = 0.35 + rnd() * 0.5 - row * 0.02;
-      c.beginPath(); c.arc(x + rnd() * 3, y + rnd() * 3, sz * 0.55, 0, Math.PI * 2); c.fill();
+  for (let i = 0; i < ARENA.lights; i++) {
+    const x = (i + 0.5) / ARENA.lights * W, y = cam.cy * 0.12 + Math.sin(i * 1.7) * 6;
+    const lg = c.createRadialGradient(x, y, 0, x, y, cam.cy * 0.22);
+    lg.addColorStop(0, 'rgba(255,244,214,.55)'); lg.addColorStop(1, 'rgba(255,244,214,0)');
+    c.fillStyle = lg; c.fillRect(x - cam.cy * 0.22, y - cam.cy * 0.22, cam.cy * 0.44, cam.cy * 0.44);
+    c.fillStyle = '#fffbe9'; c.beginPath(); c.ellipse(x, y, 7, 3, 0, 0, Math.PI * 2); c.fill();
+  }
+  // crowd: fan silhouettes (head + shoulders), smaller and dimmer up the tiers
+  const rows = ARENA.crowdRows, bandTop = cam.cy * 0.3;
+  for (let row = rows - 1; row >= 0; row--) {
+    const k = row / rows, y = cam.cy - 10 - (cam.cy - 10 - bandTop) * k, sz = 9 - k * 5.5;
+    c.globalAlpha = 0.95 - k * 0.55;
+    for (let x = -10; x < W + 10; x += sz * 1.55) {
+      if (rnd() < 0.08) continue;                       // empty seat
+      const xx = x + (rnd() - 0.5) * sz * 0.5, yy = y + (rnd() - 0.5) * 2;
+      c.fillStyle = COLORS.crowd[(rnd() * COLORS.crowd.length) | 0];
+      c.beginPath(); c.ellipse(xx, yy + sz * 0.9, sz * 0.75, sz * 0.6, 0, Math.PI, 0); c.fill();
+      c.fillStyle = COLORS.skin[(rnd() * COLORS.skin.length) | 0];
+      c.beginPath(); c.arc(xx, yy, sz * 0.38, 0, Math.PI * 2); c.fill();
     }
   }
   c.globalAlpha = 1;
-  // floor
-  fillPoly(c, floorRect(-60, -30, 60, 90), COLORS.apron);
+  const haze = c.createLinearGradient(0, bandTop, 0, cam.cy);
+  haze.addColorStop(0, 'rgba(7,8,11,.6)'); haze.addColorStop(1, 'rgba(7,8,11,0)');
+  c.fillStyle = haze; c.fillRect(0, 0, W, cam.cy);
+  // floor: apron, then planks as alternating strips
+  fillPoly(c, floorRect(-70, -40, 70, 100), COLORS.apron);
   fillPoly(c, floorRect(-25, 0, 25, 47), COLORS.wood);
-  for (let x = -24; x <= 24; x += 1.6) line3(c, [v3(x, 0, 0), v3(x, 0, 47)], COLORS.plank, 0.05);
+  for (let x = -25, i = 0; x < 25; x += ARENA.plankFt, i++) {
+    if (i % 2) fillPoly(c, floorRect(x, 0, x + ARENA.plankFt, 47), COLORS.woodDark);
+  }
   fillPoly(c, floorRect(-8, 0, 8, 19), COLORS.paint);
+  fillPoly(c, arcPts(0, 47, 6, Math.PI, Math.PI * 2, 30), COLORS.paint);
+  fillPoly(c, arcPts(0, 47, 2, 0, Math.PI * 2, 24).slice(0, -1), COLORS.logo);
+  // LED ad boards behind the baseline and along both sidelines
+  const led = (a, b, h) => {
+    const n = 8;
+    for (let i = 0; i < n; i++) {
+      const p = lerp3(a, b, i / n), q = lerp3(a, b, (i + 1) / n);
+      fillPoly(c, [p, q, add(q, v3(0, h, 0)), add(p, v3(0, h, 0))], COLORS.led[i % COLORS.led.length]);
+      line3(c, [add(p, v3(0, h * 0.5, 0)), add(q, v3(0, h * 0.5, 0))], 'rgba(255,255,255,.55)', 0.12);
+    }
+    line3(c, [add(a, v3(0, h, 0)), add(b, v3(0, h, 0))], 'rgba(255,255,255,.35)', 0.06);
+  };
+  led(v3(-34, 0, -10), v3(34, 0, -10), 3);
+  led(v3(-31, 0, -10), v3(-31, 0, 60), 2.5);
+  led(v3(31, 0, 60), v3(31, 0, -10), 2.5);
+  // lines
   const L = COLORS.line, lw = 0.17;
   line3(c, [v3(-25, 0, 0), v3(25, 0, 0), v3(25, 0, 47), v3(-25, 0, 47), v3(-25, 0, 0)], L, lw);
   line3(c, [v3(-8, 0, 0), v3(-8, 0, 19), v3(8, 0, 19), v3(8, 0, 0)], L, lw);
+  for (const z of [7, 8, 11, 14]) { line3(c, [v3(-8, 0, z), v3(-8.7, 0, z)], L, lw); line3(c, [v3(8, 0, z), v3(8.7, 0, z)], L, lw); }
   line3(c, arcPts(0, 19, 6, 0, Math.PI), L, lw);
   line3(c, arcPts(0, 47, 6, Math.PI, Math.PI * 2), L, lw);
+  line3(c, arcPts(0, VIEW.hoop.z, 4, 0, Math.PI, 20), L, lw);
   const yJoin = VIEW.hoop.z + Math.sqrt(23.75 ** 2 - 22 ** 2), aj = Math.atan2(yJoin - VIEW.hoop.z, 22);
   line3(c, [v3(-22, 0, 0), v3(-22, 0, yJoin), ...arcPts(0, VIEW.hoop.z, 23.75, Math.PI - aj, aj, 60), v3(22, 0, yJoin), v3(22, 0, 0)], L, lw);
-  // rack markers
+  // other racks: ball racks on the floor
   CONFIG.racks.forEach((r, i) => {
-    const s = stationFt(r); const done = i < state.rack;
     if (i === state.rack) return;
-    fillPoly(c, arcPts(s.x, s.z, 0.9, 0, Math.PI * 2, 16).slice(0, -1), done ? 'rgba(0,0,0,.25)' : 'rgba(255,138,42,.55)');
+    const s = stationFt(r);
+    fillPoly(c, arcPts(s.x, s.z, 1.1, 0, Math.PI * 2, 16).slice(0, -1), i < state.rack ? 'rgba(0,0,0,.28)' : 'rgba(255,138,42,.5)');
   });
-  // stanchion + board
+  // stanchion, padding, board
   const B = VIEW.board;
-  fillPoly(c, floorRect(-2.5, -7, 2.5, -2), 'rgba(0,0,0,.25)');
-  line3(c, [v3(0, 0, -4.5), v3(0, B.y1 - 0.5, -4.5), v3(0, B.y1 - 0.5, B.z - 0.3)], COLORS.pole, 0.55);
-  fillPoly(c, [v3(-2, 0, -6), v3(2, 0, -6), v3(2, 3, -6), v3(-2, 3, -6)], COLORS.padding);
+  fillPoly(c, floorRect(-3, -8, 3, -2), 'rgba(0,0,0,.3)');
+  fillPoly(c, [v3(-2.2, 0, -6.5), v3(2.2, 0, -6.5), v3(2.2, 3.2, -6.5), v3(-2.2, 3.2, -6.5)], COLORS.padding);
+  fillPoly(c, [v3(-2.2, 3.2, -6.5), v3(2.2, 3.2, -6.5), v3(2.2, 3.2, -2.5), v3(-2.2, 3.2, -2.5)], COLORS.paddingTop);
+  line3(c, [v3(0, 3.2, -4.5), v3(0, B.y1 - 0.4, -4.5), v3(0, B.y1 - 0.4, B.z - 0.3)], COLORS.pole, 0.5);
+  line3(c, [v3(0, 7, -4.5), v3(0, B.y0 + 0.3, B.z - 0.3)], COLORS.pole, 0.3);
   fillPoly(c, [v3(-B.x, B.y0, B.z), v3(B.x, B.y0, B.z), v3(B.x, B.y1, B.z), v3(-B.x, B.y1, B.z)], COLORS.board);
-  line3(c, [v3(-B.x, B.y0, B.z), v3(B.x, B.y0, B.z), v3(B.x, B.y1, B.z), v3(-B.x, B.y1, B.z), v3(-B.x, B.y0, B.z)], COLORS.boardEdge, 0.13);
-  line3(c, [v3(-1, 10, B.z), v3(1, 10, B.z), v3(1, 11.5, B.z), v3(-1, 11.5, B.z), v3(-1, 10, B.z)], COLORS.square, 0.1);
-  line3(c, [v3(0, 10, B.z), v3(0, 10, VIEW.hoop.z - VIEW.hoop.r)], COLORS.rim, 0.12);
-  // rim shadow on floor
-  fillPoly(c, arcPts(VIEW.hoop.x, VIEW.hoop.z + 0.6, 1.1, 0, Math.PI * 2, 20).slice(0, -1), 'rgba(0,0,0,.18)');
+  // glass sheen: a diagonal light band across the board
+  fillPoly(c, [v3(-B.x * 0.2, B.y1, B.z + 0.01), v3(B.x * 0.35, B.y1, B.z + 0.01), v3(-B.x * 0.35, B.y0, B.z + 0.01), v3(-B.x * 0.9, B.y0, B.z + 0.01)], 'rgba(255,255,255,.18)');
+  line3(c, [v3(-B.x, B.y0, B.z), v3(B.x, B.y0, B.z), v3(B.x, B.y1, B.z), v3(-B.x, B.y1, B.z), v3(-B.x, B.y0, B.z)], COLORS.boardEdge, 0.18);
+  line3(c, [v3(-B.x, B.y0 - 0.12, B.z), v3(B.x, B.y0 - 0.12, B.z)], COLORS.padding, 0.25);
+  line3(c, [v3(-1, 10, B.z), v3(1, 10, B.z), v3(1, 11.5, B.z), v3(-1, 11.5, B.z), v3(-1, 10, B.z)], COLORS.square, 0.12);
+  fillPoly(c, [v3(-0.9, B.y1, B.z), v3(0.9, B.y1, B.z), v3(0.9, B.y1 + 0.9, B.z), v3(-0.9, B.y1 + 0.9, B.z)], '#111');
+  line3(c, [v3(0, 10, B.z), v3(0, 10, VIEW.hoop.z - VIEW.hoop.r)], COLORS.rim, 0.14);
+  fillPoly(c, arcPts(VIEW.hoop.x, VIEW.hoop.z + 0.6, 1.2, 0, Math.PI * 2, 20).slice(0, -1), 'rgba(0,0,0,.2)');
+  // floor gloss: reflections of the arena lights, clipped to the court
+  const court = clipPoly(floorRect(-25, 0, 25, 47));
+  if (court.length > 2) {
+    c.save(); c.beginPath(); court.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); c.clip();
+    c.globalCompositeOperation = 'lighter';
+    for (const [x, z] of ARENA.glossSpots) {
+      const q = proj(v3(x, 0, z)); if (q.z < VIEW.nearZ) continue;
+      const rw = 6 * cam.F / q.z, rh = rw * 2.4;
+      const gl = c.createRadialGradient(q.x, q.y, 0, q.x, q.y, rh);
+      gl.addColorStop(0, 'rgba(255,236,200,.22)'); gl.addColorStop(1, 'rgba(255,236,200,0)');
+      c.fillStyle = gl; c.save(); c.translate(q.x, q.y); c.scale(rw / rh, 1); c.translate(-q.x, -q.y);
+      c.fillRect(q.x - rh, q.y - rh, rh * 2, rh * 2); c.restore();
+    }
+    c.restore();
+  }
   // vignette
   const vg = c.createRadialGradient(W / 2, H * 0.45, Math.min(W, H) * 0.3, W / 2, H * 0.5, Math.max(W, H) * 0.8);
   vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.55)');
@@ -288,16 +353,20 @@ function drawStatic() {
 
 function drawRimAndNet(swish) {
   const h = VIEW.hoop, n = VIEW.net.strands;
-  line3(ctx, arcPts(h.x, h.z, h.r, 0, Math.PI * 2, 28, h.y), COLORS.rim, 0.1);
   const sway = swish > 0 ? Math.sin(swish * Math.PI) : 0;
-  const top = i => v3(h.x + Math.cos(i / n * Math.PI * 2) * h.r, h.y, h.z + Math.sin(i / n * Math.PI * 2) * h.r);
-  const br = VIEW.net.bottomR * (1 + sway * 0.4), by = h.y - VIEW.net.drop - sway * 0.5;
-  const bot = i => v3(h.x + Math.cos((i + 0.5) / n * Math.PI * 2) * br, by, h.z + Math.sin((i + 0.5) / n * Math.PI * 2) * br);
+  const ring = (r, y, off) => i => v3(h.x + Math.cos((i + off) / n * Math.PI * 2) * r, y, h.z + Math.sin((i + off) / n * Math.PI * 2) * r);
+  const top = ring(h.r, h.y, 0);
+  const mid = ring(h.r * 0.8 * (1 + sway * 0.2), h.y - VIEW.net.drop * 0.5 - sway * 0.2, 0.5);
+  const bot = ring(VIEW.net.bottomR * (1 + sway * 0.45), h.y - VIEW.net.drop - sway * 0.5, 0);
   for (let i = 0; i < n; i++) {
-    line3(ctx, [top(i), bot(i)], COLORS.net, 0.03);
-    line3(ctx, [top(i + 1), bot(i)], COLORS.net, 0.03);
+    line3(ctx, [top(i), mid(i), bot(i + 1)], COLORS.net, 0.025);
+    line3(ctx, [top(i + 1), mid(i), bot(i)], COLORS.net, 0.025);
   }
-  line3(ctx, Array.from({ length: n + 1 }, (_, i) => bot(i)), COLORS.net, 0.03);
+  line3(ctx, Array.from({ length: n + 1 }, (_, i) => mid(i)), COLORS.net, 0.02);
+  line3(ctx, Array.from({ length: n + 1 }, (_, i) => bot(i)), COLORS.net, 0.025);
+  line3(ctx, arcPts(h.x, h.z, h.r, 0, Math.PI * 2, 32, h.y - 0.06), COLORS.rimDark, 0.12);
+  line3(ctx, arcPts(h.x, h.z, h.r, 0, Math.PI * 2, 32, h.y), COLORS.rim, 0.11);
+  line3(ctx, arcPts(h.x, h.z, h.r, Math.PI * 1.1, Math.PI * 1.9, 12, h.y + 0.03), 'rgba(255,220,190,.8)', 0.03);
 }
 
 function drawBall3(p, money, spin) {
@@ -405,7 +474,7 @@ function shoot(power, aimDeg) {
   const out = takeShot(state, res);
   const dist = Math.hypot(to.x - from.x, to.z - from.z);
   flight = { t: 0, from, to, after, hop, peak: Math.max(from.y, to.y) + VIEW.arcFt * dist / 24,
-    kind: res.kind, made: res.made, money, rackDone: out.rackDone, spin: 0 };
+    kind: res.kind, made: res.made, money, rackDone: out.rackDone, spin: 0, trail: [] };
   const words = { swish: 'Swish!', rim_in: 'In off the rim', rim_out: 'Rim out', short: 'Short', long: 'Long', left: 'Left', right: 'Right' };
   flash = { text: words[res.kind] + (res.made && money ? ' +2' : ''), good: res.made, t: 0 };
 }
@@ -432,6 +501,7 @@ function frame(now) {
   }
   if (flight) {
     flight.t += dt * 1000 / CONFIG.flightMs; flight.spin -= dt * 9;
+    flight.trail.push(flightPos(flight)); if (flight.trail.length > VIEW.trail) flight.trail.shift();
     if (flight.t >= flightEnd(flight)) { const done = flight.rackDone; flight = null; if (done) afterRackChange(); }
   }
   if (walk > 0 && !flight) { walk -= dt * 1000; if (walk <= 0) { walk = 0; if (!state.over) enterRack(); } }
@@ -467,6 +537,7 @@ function draw() {
   const swish = flight && flight.made && flight.t > 1 ? (flight.t - 1) / 0.35 : 0;
   if (flight) {
     const p = flightPos(flight), behind = depth(p) > hoopD;
+    drawTrail(flight);
     if (behind) drawBall3(p, flight.money, flight.spin);
     drawRimAndNet(swish);
     if (!behind) drawBall3(p, flight.money, flight.spin);
@@ -488,6 +559,14 @@ function draw() {
     ctx.strokeText(flash.text, W / 2, H * 0.24 - flash.t * 20); ctx.fillText(flash.text, W / 2, H * 0.24 - flash.t * 20);
     ctx.globalAlpha = 1;
   }
+}
+
+function drawTrail(f) {
+  f.trail.forEach((p, i) => {
+    const q = proj(p); if (q.z < VIEW.nearZ) return;
+    ctx.fillStyle = `rgba(255,170,90,${(i + 1) / f.trail.length * 0.22})`;
+    ctx.beginPath(); ctx.arc(q.x, q.y, VIEW.ballR * cam.F / q.z * (0.5 + 0.5 * (i + 1) / f.trail.length), 0, Math.PI * 2); ctx.fill();
+  });
 }
 
 function drawAim() {
