@@ -33,7 +33,7 @@
 
 <div id="start" class="overlay">
   <h1>3-Point <span>Contest</span></h1>
-  <p>Five racks: corner, wing, top, wing, corner. Five balls each, last one is the 2-point money ball. 30 seconds a rack.</p>
+  <p>Five racks: corner, wing, top, wing, corner. Five balls each, last one is the 2-point money ball. 30 seconds on the clock for all 25.</p>
   <p>Swipe <b>up</b> on the meter and release in the sweet spot. Too light = short, too far = long. Drift left or right and the shot goes that way.</p>
   <div class="row" id="diffs"></div>
   <button class="go" id="play">Play</button>
@@ -60,7 +60,7 @@ const CONFIG = {
   ballsPerRack: 5,
   ballPoints: 1,
   moneyBallPoints: 2,          // last ball of every rack
-  timer: { mode: 'per_rack', seconds: 30 },   // 'per_rack' or 'total'
+  timer: { mode: 'total', seconds: 30 },   // 'per_rack' or 'total'
   sweet: { baseAt22: 0.60, perFoot: 0.03 },   // meter fill that swishes, by distance
   rimZone: 1.6,                // multiple of the make window that still hits rim
   rimInChance: 0.35,
