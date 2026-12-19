@@ -85,5 +85,16 @@ test("render script compiles and the page loads nothing from outside", () => {
   assert.ok(scripts.length >= 2);
   for (const s of scripts) assert.doesNotThrow(() => new Function(s));
   assert.ok(!/(src|href)=["']?https?:/i.test(html));
-  assert.ok(/proj\(|function proj/.test(scripts[1]), "shooter's-view projection present");
+  assert.ok(scripts.some((s) => /function proj\(/.test(s)), "shooter's-view projection present");
+});
+
+test("rendered art: 5 racks of backgrounds and net frames, crops inside the image, both ball sprites", () => {
+  const src = html.match(/<script id="assets">([\s\S]*?)<\/script>/)[1];
+  const A = new Function(`${src}; return ASSETS;`)();
+  assert.strictEqual(A.bg.length, 5);
+  assert.strictEqual(A.net.length, 5);
+  assert.strictEqual(A.ball.length, 2);
+  for (const u of [...A.bg, ...A.net.flat(), ...A.ball]) assert.match(u, /^data:image\/webp;base64,/);
+  for (const [x, y, w, h] of A.crop) assert.ok(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= A.iw && y + h <= A.ih);
+  assert.ok(A.F > 0 && A.cx > 0 && A.cy > 0);
 });
