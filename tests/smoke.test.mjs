@@ -43,13 +43,27 @@ test("all-short game scores zero", () => {
   assert.strictEqual(play("easy", () => ({ power: 0.1, aimDeg: 0 })).score, 0);
 });
 
-test("per-rack clock: running out moves to the next rack and resets the timer", () => {
+test("per-rack clock mode: running out moves to the next rack and resets the timer", () => {
+  const mode = L.CONFIG.timer.mode; L.CONFIG.timer.mode = "per_rack";
   const s = L.newGame("easy");
   assert.strictEqual(L.tick(s, L.CONFIG.timer.seconds + 1), true);
   assert.strictEqual(s.rack, 1);
   assert.strictEqual(s.timeLeft, L.CONFIG.timer.seconds);
   for (let i = 0; i < 4; i++) L.tick(s, 999);
   assert.ok(s.over);
+  L.CONFIG.timer.mode = mode;
+});
+
+test("default clock is 30 seconds for the whole game, not reset between racks", () => {
+  assert.strictEqual(L.CONFIG.timer.mode, "total");
+  const s = L.newGame("easy");
+  for (let i = 0; i < 5; i++) L.takeShot(s, { kind: "swish", made: true });
+  assert.strictEqual(s.rack, 1);
+  L.tick(s, 10);
+  assert.strictEqual(s.timeLeft, L.CONFIG.timer.seconds - 10);
+  assert.strictEqual(L.tick(s, 25), true);
+  assert.ok(s.over);
+  assert.strictEqual(s.score, 6);
 });
 
 test("swipe maps to power and clamped aim", () => {
