@@ -433,14 +433,14 @@ function frame(now) {
     flight.t += dt * 1000 / CONFIG.flightMs; flight.spin -= dt * 9;
     if (flight.t >= flightEnd(flight)) { const done = flight.rackDone; flight = null; if (done) afterRackChange(); }
   }
-  if (walk > 0) { walk -= dt * 1000; if (walk <= 0) { walk = 0; if (!state.over) enterRack(); } }
+  if (walk > 0 && !flight) { walk -= dt * 1000; if (walk <= 0) { walk = 0; if (!state.over) enterRack(); } }
   if (flash) flash.t += dt;
   if (running && state.over && !flight) endGame();
-  draw();
   requestAnimationFrame(frame);
+  if (W && H) draw();
 }
 
-function afterRackChange() { if (!state.over) walk = CONFIG.rackWalkMs; }
+function afterRackChange() { if (!state.over) { walk = CONFIG.rackWalkMs; newRackSweet(); } }
 
 function endGame() {
   running = false;
