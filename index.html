@@ -145,43 +145,207 @@ const maxScore = () => CONFIG.racks.length * ((CONFIG.ballsPerRack - 1) * CONFIG
 </script>
 
 <script>
-// ---- Rendering and input ----
+// ---- Rendering and input: shooter's-eye view (real perspective, fixed camera per rack) ----
 const cv = document.getElementById('c');
 const ctx = cv.getContext('2d');
+const bg = document.createElement('canvas'), bgx = bg.getContext('2d');
 let W = 0, H = 0, DPR = 1;
-const UI = { courtFrac: 0.56, courtFt: { w: 52, h: 31 }, hoop: { x: 0, y: 5.25 }, rimFt: 0.75 };
-const COLORS = { floor:'#c98d52', floorLine:'#f6ead6', paint:'#b8763c', ball:'#ff7a1a', money:'#ffffff',
-  panel:'#171a21', meterBg:'#232833', fill:'#ff8a2a', fillHot:'#3ddc84', band:'rgba(61,220,132,.45)',
-  bandFaint:'rgba(255,255,255,.12)', text:'#f3efe6', muted:'#9aa0ab' };
+
+const VIEW = {
+  camBack: 4.5, camH: 6.3, lookH: 9.6, focal: 1.7, horizonFrac: 0.47,
+  hands: { fwd: 3.8, down: 1.25, side: 0.0 },
+  arcFt: 5.5, ballR: 0.39, nearZ: 0.6,
+  hoop: { x: 0, y: 10, z: 5.25, r: 0.75 },
+  board: { x: 3, y0: 9, y1: 12.5, z: 4 },
+  net: { drop: 1.5, bottomR: 0.42, strands: 12 },
+  swipeTopFrac: 0.30,
+};
+const COLORS = {
+  arenaTop: '#07080b', arenaBottom: '#1b1f2a', crowd: ['#3a3f4d', '#4b3a3a', '#2f4a5a', '#5a4b2f', '#46464f', '#6b2f2f'],
+  apron: '#7a4a24', wood: '#d19a5b', woodDark: '#b97f42', plank: 'rgba(90,50,20,.18)', paint: '#a8542a',
+  line: 'rgba(255,248,235,.92)', board: 'rgba(225,238,255,.55)', boardEdge: '#f4f6fa', square: '#ff5a1f',
+  rim: '#ff4d1a', net: 'rgba(255,255,255,.85)', pole: '#2a2f3a', padding: '#1d4ed8',
+  ball: '#ff7a1a', ballDark: '#a8430a', seam: '#2a1205', money: '#ffffff', moneyRed: '#d62839', moneyBlue: '#1d4ed8',
+  meterBg: 'rgba(20,23,30,.72)', fill: '#ff8a2a', fillHot: '#3ddc84', band: 'rgba(61,220,132,.5)',
+  bandFaint: 'rgba(255,255,255,.16)', text: '#f3efe6', muted: '#c3c7cf',
+};
 
 let state = null, diffKey = CONFIG.defaultDifficulty;
-let sweet = 0.6, drag = null, flight = null, flash = null, walk = 0, lastT = 0, running = false;
+let sweet = 0.6, drag = null, flight = null, flash = null, walk = 0, lastT = 0, running = false, cam = null, bgRack = -1;
 
+// ---- tiny 3D ----
+const v3 = (x, y, z) => ({ x, y, z });
+const sub = (a, b) => v3(a.x - b.x, a.y - b.y, a.z - b.z);
+const add = (a, b) => v3(a.x + b.x, a.y + b.y, a.z + b.z);
+const mul = (a, k) => v3(a.x * k, a.y * k, a.z * k);
+const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+const cross = (a, b) => v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+const norm = a => mul(a, 1 / Math.hypot(a.x, a.y, a.z));
+const lerp3 = (a, b, t) => v3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
+
+// floor coords from the top-down model: x lateral, z = distance from baseline
+function stationFt(rack) {
+  const a = rack.angleDeg * Math.PI / 180;
+  if (Math.abs(rack.angleDeg) === 90) return { x: Math.sign(rack.angleDeg) * rack.distFt, z: 3 };
+  return { x: VIEW.hoop.x + Math.sin(a) * rack.distFt, z: VIEW.hoop.z + Math.cos(a) * rack.distFt };
+}
+const HOOP = () => v3(VIEW.hoop.x, VIEW.hoop.y, VIEW.hoop.z);
+
+function setupCam() {
+  const st = stationFt(CONFIG.racks[state.rack]);
+  const dx = VIEW.hoop.x - st.x, dz = VIEW.hoop.z - st.z, dl = Math.hypot(dx, dz);
+  const dir = v3(dx / dl, 0, dz / dl);
+  const C = v3(st.x - dir.x * VIEW.camBack, VIEW.camH, st.z - dir.z * VIEW.camBack);
+  const f = norm(sub(v3(VIEW.hoop.x, VIEW.lookH, VIEW.hoop.z), C));
+  const r = norm(cross(f, v3(0, 1, 0))), u = cross(r, f);
+  cam = { C, f, r, u, dir, st, F: Math.min(W, H * 0.75) * VIEW.focal, cx: W / 2, cy: H * VIEW.horizonFrac };
+}
+const depth = p => dot(sub(p, cam.C), cam.f);
+function proj(p) {
+  const d = sub(p, cam.C), z = dot(d, cam.f);
+  return { x: cam.cx + dot(d, cam.r) / z * cam.F, y: cam.cy - dot(d, cam.u) / z * cam.F, z };
+}
+function clipPoly(pts) {               // near-plane clip, then project
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length], da = depth(a), db = depth(b);
+    if (da >= VIEW.nearZ) out.push(a);
+    if ((da >= VIEW.nearZ) !== (db >= VIEW.nearZ)) out.push(lerp3(a, b, (VIEW.nearZ - da) / (db - da)));
+  }
+  return out.map(proj);
+}
+function fillPoly(c, pts, color) {
+  const q = clipPoly(pts); if (q.length < 3) return;
+  c.fillStyle = color; c.beginPath(); q.forEach((p, i) => i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.closePath(); c.fill();
+}
+function line3(c, pts, color, wFt) {     // polyline, width in feet so it shrinks with distance
+  for (let i = 0; i < pts.length - 1; i++) {
+    let a = pts[i], b = pts[i + 1], da = depth(a), db = depth(b);
+    if (da < VIEW.nearZ && db < VIEW.nearZ) continue;
+    if (da < VIEW.nearZ) a = lerp3(a, b, (VIEW.nearZ - da) / (db - da));
+    if (db < VIEW.nearZ) b = lerp3(b, a, (VIEW.nearZ - db) / (da - db));
+    const pa = proj(a), pb = proj(b);
+    c.strokeStyle = color; c.lineWidth = Math.max(0.6, wFt * cam.F / ((pa.z + pb.z) / 2)); c.lineCap = 'round';
+    c.beginPath(); c.moveTo(pa.x, pa.y); c.lineTo(pb.x, pb.y); c.stroke();
+  }
+}
+const floorRect = (x0, z0, x1, z1) => [v3(x0, 0, z0), v3(x1, 0, z0), v3(x1, 0, z1), v3(x0, 0, z1)];
+const arcPts = (cx, cz, r, a0, a1, n = 40, y = 0) =>
+  Array.from({ length: n + 1 }, (_, i) => { const a = a0 + (a1 - a0) * i / n; return v3(cx + Math.cos(a) * r, y, cz + Math.sin(a) * r); });
+
+// ---- static scene (drawn once per rack/resize) ----
+function drawStatic() {
+  bg.width = W * DPR; bg.height = H * DPR; const c = bgx; c.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const g = c.createLinearGradient(0, 0, 0, cam.cy);
+  g.addColorStop(0, COLORS.arenaTop); g.addColorStop(1, COLORS.arenaBottom);
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  // crowd: seeded dots in tiers, screen space (camera never moves within a rack)
+  let seed = 7 + state.rack * 13; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let row = 0; row < 14; row++) {
+    const y = cam.cy - 8 - row * (cam.cy * 0.045), sz = Math.max(2, 7 - row * 0.35);
+    for (let x = -10; x < W + 10; x += sz * 1.9) {
+      c.fillStyle = COLORS.crowd[(rnd() * COLORS.crowd.length) | 0]; c.globalAlpha = 0.35 + rnd() * 0.5 - row * 0.02;
+      c.beginPath(); c.arc(x + rnd() * 3, y + rnd() * 3, sz * 0.55, 0, Math.PI * 2); c.fill();
+    }
+  }
+  c.globalAlpha = 1;
+  // floor
+  fillPoly(c, floorRect(-60, -30, 60, 90), COLORS.apron);
+  fillPoly(c, floorRect(-25, 0, 25, 47), COLORS.wood);
+  for (let x = -24; x <= 24; x += 1.6) line3(c, [v3(x, 0, 0), v3(x, 0, 47)], COLORS.plank, 0.05);
+  fillPoly(c, floorRect(-8, 0, 8, 19), COLORS.paint);
+  const L = COLORS.line, lw = 0.17;
+  line3(c, [v3(-25, 0, 0), v3(25, 0, 0), v3(25, 0, 47), v3(-25, 0, 47), v3(-25, 0, 0)], L, lw);
+  line3(c, [v3(-8, 0, 0), v3(-8, 0, 19), v3(8, 0, 19), v3(8, 0, 0)], L, lw);
+  line3(c, arcPts(0, 19, 6, 0, Math.PI), L, lw);
+  line3(c, arcPts(0, 47, 6, Math.PI, Math.PI * 2), L, lw);
+  const yJoin = VIEW.hoop.z + Math.sqrt(23.75 ** 2 - 22 ** 2), aj = Math.atan2(yJoin - VIEW.hoop.z, 22);
+  line3(c, [v3(-22, 0, 0), v3(-22, 0, yJoin), ...arcPts(0, VIEW.hoop.z, 23.75, Math.PI - aj, aj, 60), v3(22, 0, yJoin), v3(22, 0, 0)], L, lw);
+  // rack markers
+  CONFIG.racks.forEach((r, i) => {
+    const s = stationFt(r); const done = i < state.rack;
+    if (i === state.rack) return;
+    fillPoly(c, arcPts(s.x, s.z, 0.9, 0, Math.PI * 2, 16).slice(0, -1), done ? 'rgba(0,0,0,.25)' : 'rgba(255,138,42,.55)');
+  });
+  // stanchion + board
+  const B = VIEW.board;
+  fillPoly(c, floorRect(-2.5, -7, 2.5, -2), 'rgba(0,0,0,.25)');
+  line3(c, [v3(0, 0, -4.5), v3(0, B.y1 - 0.5, -4.5), v3(0, B.y1 - 0.5, B.z - 0.3)], COLORS.pole, 0.55);
+  fillPoly(c, [v3(-2, 0, -6), v3(2, 0, -6), v3(2, 3, -6), v3(-2, 3, -6)], COLORS.padding);
+  fillPoly(c, [v3(-B.x, B.y0, B.z), v3(B.x, B.y0, B.z), v3(B.x, B.y1, B.z), v3(-B.x, B.y1, B.z)], COLORS.board);
+  line3(c, [v3(-B.x, B.y0, B.z), v3(B.x, B.y0, B.z), v3(B.x, B.y1, B.z), v3(-B.x, B.y1, B.z), v3(-B.x, B.y0, B.z)], COLORS.boardEdge, 0.13);
+  line3(c, [v3(-1, 10, B.z), v3(1, 10, B.z), v3(1, 11.5, B.z), v3(-1, 11.5, B.z), v3(-1, 10, B.z)], COLORS.square, 0.1);
+  line3(c, [v3(0, 10, B.z), v3(0, 10, VIEW.hoop.z - VIEW.hoop.r)], COLORS.rim, 0.12);
+  // rim shadow on floor
+  fillPoly(c, arcPts(VIEW.hoop.x, VIEW.hoop.z + 0.6, 1.1, 0, Math.PI * 2, 20).slice(0, -1), 'rgba(0,0,0,.18)');
+  // vignette
+  const vg = c.createRadialGradient(W / 2, H * 0.45, Math.min(W, H) * 0.3, W / 2, H * 0.5, Math.max(W, H) * 0.8);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.55)');
+  c.fillStyle = vg; c.fillRect(0, 0, W, H);
+  bgRack = state.rack;
+}
+
+function drawRimAndNet(swish) {
+  const h = VIEW.hoop, n = VIEW.net.strands;
+  line3(ctx, arcPts(h.x, h.z, h.r, 0, Math.PI * 2, 28, h.y), COLORS.rim, 0.1);
+  const sway = swish > 0 ? Math.sin(swish * Math.PI) : 0;
+  const top = i => v3(h.x + Math.cos(i / n * Math.PI * 2) * h.r, h.y, h.z + Math.sin(i / n * Math.PI * 2) * h.r);
+  const br = VIEW.net.bottomR * (1 + sway * 0.4), by = h.y - VIEW.net.drop - sway * 0.5;
+  const bot = i => v3(h.x + Math.cos((i + 0.5) / n * Math.PI * 2) * br, by, h.z + Math.sin((i + 0.5) / n * Math.PI * 2) * br);
+  for (let i = 0; i < n; i++) {
+    line3(ctx, [top(i), bot(i)], COLORS.net, 0.03);
+    line3(ctx, [top(i + 1), bot(i)], COLORS.net, 0.03);
+  }
+  line3(ctx, Array.from({ length: n + 1 }, (_, i) => bot(i)), COLORS.net, 0.03);
+}
+
+function drawBall3(p, money, spin) {
+  const q = proj(p); if (q.z < VIEW.nearZ) return;
+  // shadow
+  const sh = proj(v3(p.x, 0, p.z));
+  if (sh.z > VIEW.nearZ) {
+    ctx.fillStyle = `rgba(0,0,0,${Math.max(0.08, 0.35 - p.y * 0.02)})`;
+    const sr = VIEW.ballR * cam.F / sh.z;
+    ctx.beginPath(); ctx.ellipse(sh.x, sh.y, sr, sr * 0.35, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  drawBall2(q.x, q.y, VIEW.ballR * cam.F / q.z, money, spin);
+}
+function drawBall2(x, y, r, money, spin = 0) {
+  const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+  g.addColorStop(0, money ? '#ffffff' : '#ffb071'); g.addColorStop(0.55, money ? '#e9e9ee' : COLORS.ball); g.addColorStop(1, money ? '#9aa0ab' : COLORS.ballDark);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip();
+  ctx.translate(x, y); ctx.rotate(spin);
+  const lw = Math.max(1, r * 0.07);
+  if (money) {
+    ctx.fillStyle = COLORS.moneyRed; ctx.beginPath(); ctx.ellipse(-r * 0.55, 0, r * 0.35, r * 1.1, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = COLORS.moneyBlue; ctx.beginPath(); ctx.ellipse(r * 0.55, 0, r * 0.35, r * 1.1, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.strokeStyle = money ? 'rgba(20,20,30,.6)' : COLORS.seam; ctx.lineWidth = lw;
+  ctx.beginPath(); ctx.moveTo(-r, 0); ctx.lineTo(r, 0); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(0, r); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(-r * 1.05, 0, r * 0.6, r * 1.1, 0, -Math.PI / 2, Math.PI / 2); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(r * 1.05, 0, r * 0.6, r * 1.1, 0, Math.PI / 2, Math.PI * 1.5); ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.beginPath(); ctx.arc(x - r * 0.35, y - r * 0.4, r * 0.28, 0, Math.PI * 2); ctx.fill();
+}
+
+const handsPos = () => add(add(cam.C, mul(cam.f, VIEW.hands.fwd)), mul(cam.u, -VIEW.hands.down));
+
+// ---- setup ----
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
   W = window.innerWidth; H = window.innerHeight;
-  cv.width = W * DPR; cv.height = H * DPR;
-  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  cv.width = W * DPR; cv.height = H * DPR; ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (state) { setupCam(); drawStatic(); }
 }
-window.addEventListener('resize', resize); resize();
-
-// court feet -> screen px (top-down, baseline at top)
-function geom() {
-  const ch = H * UI.courtFrac;
-  const s = Math.min(W / UI.courtFt.w, (ch - 50) / UI.courtFt.h);
-  return { s, ox: W / 2, oy: 50 + (ch - 50 - UI.courtFt.h * s) / 2, ch };
-}
-const toPx = (x, y, g) => [g.ox + x * g.s, g.oy + y * g.s];
-function stationFt(rack) {
-  const a = rack.angleDeg * Math.PI / 180;
-  if (Math.abs(rack.angleDeg) === 90) return { x: Math.sign(rack.angleDeg) * rack.distFt, y: 3 };
-  return { x: UI.hoop.x + Math.sin(a) * rack.distFt, y: UI.hoop.y + Math.cos(a) * rack.distFt };
-}
+window.addEventListener('resize', resize);
 
 function newRackSweet() { sweet = sweetFor(CONFIG.racks[state.rack], diffKey); }
+function enterRack() { newRackSweet(); setupCam(); drawStatic(); }
 
 function startGame() {
-  state = newGame(diffKey); newRackSweet();
+  state = newGame(diffKey); enterRack();
   flight = null; flash = null; walk = 0; running = true;
   document.getElementById('start').classList.add('hidden');
   document.getElementById('end').classList.add('hidden');
@@ -189,23 +353,21 @@ function startGame() {
 }
 
 function meterRect() {
-  const top = H * UI.courtFrac + 18, bottom = H - 28 - (parseInt(getComputedStyle(document.body).paddingBottom) || 0);
-  const w = Math.min(90, W * 0.22);
-  return { x: W / 2 - w / 2, y: top, w, h: bottom - top };
+  const w = Math.min(64, W * 0.15), h = H * 0.5;
+  return { x: W - w - 18, y: H - h - 36, w, h };
 }
 
 // ---- input ----
 cv.addEventListener('pointerdown', e => {
   if (!running || flight || walk > 0 || state.over) return;
-  if (e.clientY < H * UI.courtFrac) return;
+  if (e.clientY < H * VIEW.swipeTopFrac) return;
   drag = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, id: e.pointerId };
   cv.setPointerCapture(e.pointerId);
 });
 cv.addEventListener('pointermove', e => { if (drag && e.pointerId === drag.id) { drag.x = e.clientX; drag.y = e.clientY; } });
 cv.addEventListener('pointerup', e => {
   if (!drag || e.pointerId !== drag.id) return;
-  const m = meterRect();
-  const power = powerFromSwipe(drag.y0 - drag.y, m.h);
+  const power = powerFromSwipe(drag.y0 - drag.y, meterRect().h);
   const aimDeg = aimFromSwipe(drag.x - drag.x0, W / 2);
   drag = null;
   if (power < 0.08) return;               // a tap, not a shot
@@ -213,24 +375,53 @@ cv.addEventListener('pointerup', e => {
 });
 cv.addEventListener('pointercancel', () => { drag = null; });
 
+// where a shot at this aim crosses rim height (or lands)
+function aimPoint(aimDeg, reachK = 1) {
+  const st = cam.st, dx = VIEW.hoop.x - st.x, dz = VIEW.hoop.z - st.z, dist = Math.hypot(dx, dz);
+  const a = Math.atan2(dz, dx) + aimDeg * Math.PI / 180 * 2.2;
+  return v3(st.x + Math.cos(a) * dist * reachK, VIEW.hoop.y, st.z + Math.sin(a) * dist * reachK);
+}
+
 function shoot(power, aimDeg) {
   if (!running || state.over || flight || walk > 0) return;
-  const rack = CONFIG.racks[state.rack];
   const res = resolveShot({ power, aimDeg, sweet, diffKey });
   const money = state.ball === CONFIG.ballsPerRack - 1;
-  const from = stationFt(rack);
-  // where the ball lands if it misses: along the shot line, scaled by power, rotated by aim
-  const dx = UI.hoop.x - from.x, dy = UI.hoop.y - from.y, dist = Math.hypot(dx, dy);
-  const a = Math.atan2(dy, dx) + aimDeg * Math.PI / 180 * 2.2;
-  const reach = dist * clamp(power / sweet, 0.5, 1.5);
-  const land = { x: from.x + Math.cos(a) * reach, y: from.y + Math.sin(a) * reach };
+  const from = handsPos(), hoop = HOOP(), dir = cam.dir;
+  let to, after, hop = 0;
+  if (res.made) { to = hoop; after = v3(hoop.x, hoop.y - 3.5, hoop.z); }
+  else if (res.kind === 'rim_out') {
+    const side = res.powerErr >= 0 ? 1 : -1;     // long clanks back rim, short front rim
+    to = add(hoop, mul(dir, side * VIEW.hoop.r * 0.9));
+    const ang = (Math.random() * 2 - 1) * 1.2 + (side > 0 ? 0 : Math.PI);
+    after = v3(hoop.x + (Math.cos(ang) * dir.x - Math.sin(ang) * dir.z) * 6, 0, hoop.z + (Math.sin(ang) * dir.x + Math.cos(ang) * dir.z) * 6);
+    hop = 3;
+  } else {
+    to = aimPoint(aimDeg, clamp(power / sweet, 0.55, 1.35));
+    if (to.z < VIEW.board.z + 0.4 && Math.abs(to.x) < VIEW.board.x + 0.5) { to.z = VIEW.board.z + 0.4; to.y = 11.2; hop = 1.5;
+      after = v3(to.x - dir.x * 7, 0, to.z - dir.z * 7); }   // off the glass, back out
+    else after = v3(to.x + dir.x * 3, 0, to.z + dir.z * 3);
+  }
   const out = takeShot(state, res);
-  flight = { t: 0, from, to: res.made ? { ...UI.hoop } : (res.kind === 'rim_out' ? { ...UI.hoop } : land),
-    kind: res.kind, made: res.made, money, rackDone: out.rackDone,
-    bounce: { x: UI.hoop.x + (Math.random() * 2 - 1) * 5, y: UI.hoop.y + 3 + Math.random() * 4 } };
-  const words = { swish:'Swish!', rim_in:'In off the rim', rim_out:'Rim out', short:'Short', long:'Long', left:'Left', right:'Right' };
+  const dist = Math.hypot(to.x - from.x, to.z - from.z);
+  flight = { t: 0, from, to, after, hop, peak: Math.max(from.y, to.y) + VIEW.arcFt * dist / 24,
+    kind: res.kind, made: res.made, money, rackDone: out.rackDone, spin: 0 };
+  const words = { swish: 'Swish!', rim_in: 'In off the rim', rim_out: 'Rim out', short: 'Short', long: 'Long', left: 'Left', right: 'Right' };
   flash = { text: words[res.kind] + (res.made && money ? ' +2' : ''), good: res.made, t: 0 };
 }
+
+function flightPos(f) {
+  if (f.t <= 1) {
+    const t = f.t, p = lerp3(f.from, f.to, t);
+    // parabola through from.y and to.y peaking near f.peak
+    const base = f.from.y + (f.to.y - f.from.y) * t;
+    p.y = base + (f.peak - Math.max(f.from.y, f.to.y)) * 4 * t * (1 - t); return p;
+  }
+  const s = Math.min(1, (f.t - 1) / (f.made ? 0.35 : 0.6));
+  const p = lerp3(f.to, f.after, s);
+  if (f.made) return p;
+  p.y = f.to.y + f.hop * s - (f.to.y + f.hop) * s * s; return p;
+}
+const flightEnd = f => (f.made ? 1.35 : 1.6);
 
 // ---- loop ----
 function frame(now) {
@@ -239,18 +430,17 @@ function frame(now) {
     if (tick(state, dt)) { drag = null; flash = { text: 'Time!', good: false, t: 0 }; afterRackChange(); }
   }
   if (flight) {
-    flight.t += dt * 1000 / CONFIG.flightMs;
-    const end = flight.kind === 'rim_out' ? 1.5 : (flight.made ? 1.25 : 1);
-    if (flight.t >= end) { const done = flight.rackDone; flight = null; if (done) afterRackChange(); }
+    flight.t += dt * 1000 / CONFIG.flightMs; flight.spin -= dt * 9;
+    if (flight.t >= flightEnd(flight)) { const done = flight.rackDone; flight = null; if (done) afterRackChange(); }
   }
-  if (walk > 0) { walk -= dt * 1000; if (walk <= 0) walk = 0; }
+  if (walk > 0) { walk -= dt * 1000; if (walk <= 0) { walk = 0; if (!state.over) enterRack(); } }
   if (flash) flash.t += dt;
   if (running && state.over && !flight) endGame();
   draw();
   requestAnimationFrame(frame);
 }
 
-function afterRackChange() { if (!state.over) { walk = CONFIG.rackWalkMs; newRackSweet(); } }
+function afterRackChange() { if (!state.over) walk = CONFIG.rackWalkMs; }
 
 function endGame() {
   running = false;
@@ -269,90 +459,48 @@ function endGame() {
 
 // ---- drawing ----
 function draw() {
-  ctx.fillStyle = '#0f1115'; ctx.fillRect(0, 0, W, H);
-  if (!state) return;
-  const g = geom();
-  drawCourt(g); drawHud(g); drawMeter();
+  ctx.fillStyle = '#07080b'; ctx.fillRect(0, 0, W, H);
+  if (!state || !cam) return;
+  ctx.drawImage(bg, 0, 0, W, H);
+  const hoopD = depth(HOOP());
+  const swish = flight && flight.made && flight.t > 1 ? (flight.t - 1) / 0.35 : 0;
+  if (flight) {
+    const p = flightPos(flight), behind = depth(p) > hoopD;
+    if (behind) drawBall3(p, flight.money, flight.spin);
+    drawRimAndNet(swish);
+    if (!behind) drawBall3(p, flight.money, flight.spin);
+  } else drawRimAndNet(0);
+  drawAim();
+  // ball in hands
+  if (!flight && !state.over && walk <= 0) {
+    const lift = drag ? clamp((drag.y0 - drag.y) / meterRect().h, 0, 1) * 0.5 : 0;
+    const hp = add(handsPos(), mul(cam.u, lift));
+    drawBall3(hp, state.ball === CONFIG.ballsPerRack - 1, 0);
+  }
+  if (walk > 0) { ctx.fillStyle = `rgba(0,0,0,${Math.sin(Math.PI * (1 - walk / CONFIG.rackWalkMs)) * 0.85})`; ctx.fillRect(0, 0, W, H); }
+  drawHud(); drawMeter();
   if (flash && flash.t < 1.1) {
     ctx.globalAlpha = Math.max(0, 1 - flash.t / 1.1);
-    ctx.fillStyle = flash.good ? COLORS.fillHot : '#ff5a5a';
-    ctx.font = '800 30px -apple-system,system-ui,sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(flash.text, W / 2, g.ch * 0.62 - flash.t * 20);
+    ctx.fillStyle = flash.good ? COLORS.fillHot : '#ff6a5a';
+    ctx.font = '800 32px -apple-system,system-ui,sans-serif'; ctx.textAlign = 'center';
+    ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(0,0,0,.5)';
+    ctx.strokeText(flash.text, W / 2, H * 0.24 - flash.t * 20); ctx.fillText(flash.text, W / 2, H * 0.24 - flash.t * 20);
     ctx.globalAlpha = 1;
   }
 }
 
-function drawCourt(g) {
-  const [x0, y0] = toPx(-25, 0, g), [x1, y1] = toPx(25, UI.courtFt.h, g);
-  ctx.fillStyle = COLORS.floor; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-  ctx.strokeStyle = COLORS.floorLine; ctx.lineWidth = 2;
-  ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-  // paint
-  const [px, py] = toPx(-8, 0, g);
-  ctx.fillStyle = COLORS.paint; ctx.fillRect(px, py, 16 * g.s, 19 * g.s); ctx.strokeRect(px, py, 16 * g.s, 19 * g.s);
-  const [fx, fy] = toPx(0, 19, g); ctx.beginPath(); ctx.arc(fx, fy, 6 * g.s, 0, Math.PI); ctx.stroke();
-  // three-point line: corners at 22 ft, arc 23.75
-  const [hx, hy] = toPx(UI.hoop.x, UI.hoop.y, g);
-  const yJoin = UI.hoop.y + Math.sqrt(23.75 ** 2 - 22 ** 2);
-  ctx.beginPath();
-  ctx.moveTo(...toPx(-22, 0, g)); ctx.lineTo(...toPx(-22, yJoin, g));
-  const aStart = Math.atan2(yJoin - UI.hoop.y, -22), aEnd = Math.atan2(yJoin - UI.hoop.y, 22);
-  ctx.arc(hx, hy, 23.75 * g.s, aStart, aEnd, true);
-  ctx.lineTo(...toPx(22, 0, g)); ctx.stroke();
-  // backboard + rim
-  ctx.strokeStyle = '#fff'; ctx.lineWidth = 4;
-  ctx.beginPath(); ctx.moveTo(...toPx(-3, 4, g)); ctx.lineTo(...toPx(3, 4, g)); ctx.stroke();
-  ctx.strokeStyle = '#ff4d2e'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(hx, hy, UI.rimFt * g.s, 0, Math.PI * 2); ctx.stroke();
-  // racks
-  CONFIG.racks.forEach((r, i) => {
-    const st = stationFt(r); const [sx, sy] = toPx(st.x, st.y, g);
-    const done = i < state.rack || state.over, cur = i === state.rack && !state.over;
-    ctx.fillStyle = cur ? 'rgba(255,138,42,.9)' : done ? 'rgba(0,0,0,.35)' : 'rgba(255,255,255,.25)';
-    ctx.beginPath(); ctx.arc(sx, sy, cur ? 11 : 7, 0, Math.PI * 2); ctx.fill();
-  });
-  const rack = CONFIG.racks[state.rack], st = stationFt(rack), [sx, sy] = toPx(st.x, st.y, g);
-  // aim guide while dragging
-  if (drag && CONFIG.difficulties[diffKey].aimGuide && !state.over) {
-    const aim = aimFromSwipe(drag.x - drag.x0, W / 2);
-    const a = Math.atan2(hy - sy, hx - sx) + aim * Math.PI / 180 * 2.2;
-    const len = Math.hypot(hx - sx, hy - sy);
-    const ok = Math.abs(aim) <= CONFIG.difficulties[diffKey].aimTol;
-    ctx.setLineDash([6, 6]); ctx.strokeStyle = ok ? COLORS.fillHot : '#ff5a5a'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + Math.cos(a) * len, sy + Math.sin(a) * len); ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  // ball in hand (or in flight)
-  const r = 0.62 * g.s * 1.6;
-  if (flight) drawFlight(g, r);
-  else if (!state.over && walk <= 0) drawBall(sx, sy - 6, r, state.ball === CONFIG.ballsPerRack - 1);
+function drawAim() {
+  if (!drag || !CONFIG.difficulties[diffKey].aimGuide || state.over) return;
+  const aim = aimFromSwipe(drag.x - drag.x0, W / 2), ok = Math.abs(aim) <= CONFIG.difficulties[diffKey].aimTol;
+  const q = proj(aimPoint(aim)), r = 1.0 * cam.F / q.z;
+  ctx.strokeStyle = ok ? COLORS.fillHot : '#ff5a5a'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+  ctx.beginPath(); ctx.arc(q.x, q.y, r, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+  ctx.beginPath(); ctx.moveTo(q.x - r * 1.4, q.y); ctx.lineTo(q.x - r * 0.6, q.y); ctx.moveTo(q.x + r * 0.6, q.y); ctx.lineTo(q.x + r * 1.4, q.y); ctx.stroke();
 }
 
-function drawBall(x, y, r, money) {
-  ctx.fillStyle = money ? COLORS.money : COLORS.ball;
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = money ? '#d62839' : '#3a1a05'; ctx.lineWidth = Math.max(1, r * 0.18);
-  ctx.beginPath(); ctx.moveTo(x - r, y); ctx.lineTo(x + r, y); ctx.stroke();
-  ctx.beginPath(); ctx.arc(x, y, r, -Math.PI / 2, Math.PI / 2); ctx.stroke();
-  if (money) { ctx.strokeStyle = '#1d4ed8'; ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x, y + r); ctx.stroke(); }
-}
-
-function drawFlight(g, r) {
-  const f = flight; let p, h;
-  const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-  if (f.t <= 1) { p = lerp(f.from, f.to, f.t); h = 4 * f.t * (1 - f.t) * 8 + (1 - f.t) * 1; }
-  else if (f.kind === 'rim_out') { const t = (f.t - 1) / 0.5; p = lerp(f.to, f.bounce, t); h = 4 * t * (1 - t) * 3; }
-  else { p = { ...f.to }; h = -(f.t - 1) * 4; }   // drop through the net
-  const [gx, gy] = toPx(p.x, p.y, g);
-  ctx.fillStyle = 'rgba(0,0,0,.25)';
-  ctx.beginPath(); ctx.ellipse(gx, gy, r, r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
-  const scale = 1 + Math.max(0, h) / 18;
-  if (f.made && f.t > 1) ctx.globalAlpha = Math.max(0, 1 - (f.t - 1) * 4);
-  drawBall(gx, gy - Math.max(0, h) * g.s * 0.9, r * scale, f.money);
-  ctx.globalAlpha = 1;
-}
-
-function drawHud(g) {
+function drawHud() {
+  const g = ctx.createLinearGradient(0, 0, 0, 70); g.addColorStop(0, 'rgba(0,0,0,.55)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, 70);
   ctx.fillStyle = COLORS.text; ctx.font = '800 26px -apple-system,system-ui,sans-serif';
   ctx.textAlign = 'left'; ctx.fillText(state.score, 16, 34);
   ctx.font = '600 12px -apple-system,system-ui,sans-serif'; ctx.fillStyle = COLORS.muted; ctx.fillText('SCORE', 16, 48);
@@ -363,39 +511,31 @@ function drawHud(g) {
   ctx.fillStyle = COLORS.muted; ctx.font = '600 12px -apple-system,system-ui,sans-serif'; ctx.fillText('TIME', W - 16, 48);
   ctx.textAlign = 'center'; ctx.fillStyle = COLORS.text; ctx.font = '700 15px -apple-system,system-ui,sans-serif';
   ctx.fillText(state.over ? 'Final' : CONFIG.racks[state.rack].label, W / 2, 26);
-  // balls left on rack
   for (let i = 0; i < CONFIG.ballsPerRack; i++) {
-    const x = W / 2 + (i - 2) * 18, y = 40, used = i < state.ball;
-    ctx.globalAlpha = used ? 0.2 : 1;
-    drawBall(x, y, 6, i === CONFIG.ballsPerRack - 1);
+    ctx.globalAlpha = i < state.ball ? 0.2 : 1;
+    drawBall2(W / 2 + (i - 2) * 18, 42, 6, i === CONFIG.ballsPerRack - 1);
   }
   ctx.globalAlpha = 1;
 }
 
 function drawMeter() {
   const m = meterRect(), d = CONFIG.difficulties[diffKey];
-  ctx.fillStyle = COLORS.panel; ctx.fillRect(0, H * UI.courtFrac, W, H - H * UI.courtFrac);
   ctx.fillStyle = COLORS.meterBg; roundRect(m.x, m.y, m.w, m.h, 14); ctx.fill();
   const yOf = v => m.y + m.h * (1 - v);
-  // sweet spot
   const top = yOf(sweet + d.band), bot = yOf(sweet - d.band);
   if (d.bandColor) { ctx.fillStyle = COLORS.band; ctx.fillRect(m.x, top, m.w, bot - top); }
   else if (diffKey === 'normal') { ctx.fillStyle = COLORS.bandFaint; ctx.fillRect(m.x, top, m.w, bot - top); }
   else { ctx.fillStyle = COLORS.muted; ctx.fillRect(m.x - 10, yOf(sweet) - 1, 8, 2); }
-  // labels
-  ctx.fillStyle = COLORS.muted; ctx.font = '600 11px -apple-system,system-ui,sans-serif'; ctx.textAlign = 'left';
-  ctx.fillText('LONG', m.x + m.w + 10, m.y + 12); ctx.fillText('SHORT', m.x + m.w + 10, m.y + m.h - 4);
-  // fill
+  ctx.fillStyle = COLORS.muted; ctx.font = '700 10px -apple-system,system-ui,sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('LONG', m.x + m.w / 2, m.y - 6); ctx.fillText('SHORT', m.x + m.w / 2, m.y + m.h + 14);
   if (drag) {
-    const p = powerFromSwipe(drag.y0 - drag.y, m.h);
-    const inBand = Math.abs(p - sweet) <= d.band;
+    const p = powerFromSwipe(drag.y0 - drag.y, m.h), inBand = Math.abs(p - sweet) <= d.band;
     ctx.fillStyle = inBand && d.bandColor ? COLORS.fillHot : COLORS.fill;
-    ctx.save(); roundRect(m.x, m.y, m.w, m.h, 14); ctx.clip();
-    ctx.fillRect(m.x, yOf(p), m.w, m.h * p); ctx.restore();
+    ctx.save(); roundRect(m.x, m.y, m.w, m.h, 14); ctx.clip(); ctx.fillRect(m.x, yOf(p), m.w, m.h * p); ctx.restore();
     if (inBand && d.bandColor) { ctx.strokeStyle = COLORS.fillHot; ctx.lineWidth = 3; roundRect(m.x - 3, m.y - 3, m.w + 6, m.h + 6, 16); ctx.stroke(); }
   } else if (running && !flight && walk <= 0 && !state.over) {
-    ctx.fillStyle = COLORS.muted; ctx.textAlign = 'center'; ctx.font = '700 13px -apple-system,system-ui,sans-serif';
-    ctx.fillText('SWIPE UP', W / 2, m.y + m.h / 2);
+    ctx.fillStyle = COLORS.text; ctx.globalAlpha = 0.75; ctx.font = '700 13px -apple-system,system-ui,sans-serif';
+    ctx.fillText('SWIPE UP', W / 2, H - 22); ctx.globalAlpha = 1;
   }
 }
 
@@ -417,7 +557,7 @@ document.getElementById('again').onclick = () => {
   document.getElementById('end').classList.add('hidden');
   document.getElementById('start').classList.remove('hidden');
 };
-state = newGame(diffKey);
+state = newGame(diffKey); resize(); enterRack();
 requestAnimationFrame(t => { lastT = t; frame(t); });
 </script>
 </body>

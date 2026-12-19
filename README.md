@@ -11,4 +11,4 @@ Open `index.html` in a browser. No build, no outside loads.
 `node --test` (plays full games through the logic block in `index.html`).
 
 ## Deployed
-Sprint day 2026-12-18: `snapshots/2026-12-18 - 3-Point Contest.html` (public).
+Sprint day 2026-12-18: `snapshots/2026-12-18 - 3-Point Contest.html` (public). Living version: `live/3-Point Contest.html`.

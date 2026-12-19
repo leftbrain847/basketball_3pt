@@ -65,3 +65,11 @@ test("shots after the game ends are ignored", () => {
   assert.strictEqual(L.takeShot(s, { kind: "swish", made: true }), null);
   assert.strictEqual(s.score, 0);
 });
+
+test("render script compiles and the page loads nothing from outside", () => {
+  const scripts = [...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.ok(scripts.length >= 2);
+  for (const s of scripts) assert.doesNotThrow(() => new Function(s));
+  assert.ok(!/(src|href)=["']?https?:/i.test(html));
+  assert.ok(/proj\(|function proj/.test(scripts[1]), "shooter's-view projection present");
+});
