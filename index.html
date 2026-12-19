@@ -214,6 +214,7 @@ cv.addEventListener('pointerup', e => {
 cv.addEventListener('pointercancel', () => { drag = null; });
 
 function shoot(power, aimDeg) {
+  if (!running || state.over || flight || walk > 0) return;
   const rack = CONFIG.racks[state.rack];
   const res = resolveShot({ power, aimDeg, sweet, diffKey });
   const money = state.ball === CONFIG.ballsPerRack - 1;
@@ -234,8 +235,8 @@ function shoot(power, aimDeg) {
 // ---- loop ----
 function frame(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
-  if (running && !state.over && walk <= 0) {
-    if (tick(state, dt)) { flash = { text: 'Time!', good: false, t: 0 }; afterRackChange(); }
+  if (running && !state.over && walk <= 0 && !(flight && flight.rackDone)) {
+    if (tick(state, dt)) { drag = null; flash = { text: 'Time!', good: false, t: 0 }; afterRackChange(); }
   }
   if (flight) {
     flight.t += dt * 1000 / CONFIG.flightMs;

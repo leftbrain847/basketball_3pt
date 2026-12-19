@@ -57,3 +57,11 @@ test("swipe maps to power and clamped aim", () => {
   assert.strictEqual(L.powerFromSwipe(900, 300), 1);
   assert.strictEqual(L.aimFromSwipe(-5000, 200), -L.CONFIG.maxAimDeg);
 });
+
+test("shots after the game ends are ignored", () => {
+  const s = L.newGame("easy");
+  for (let i = 0; i < 5; i++) L.tick(s, 999);
+  assert.ok(s.over);
+  assert.strictEqual(L.takeShot(s, { kind: "swish", made: true }), null);
+  assert.strictEqual(s.score, 0);
+});
