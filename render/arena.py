@@ -285,7 +285,7 @@ for side, (a0, a1) in {'base': ((-110, -105), (110, -105)), 'left': ((-115, -100
     for k in range(n + 1):
         t = k / n; x = a0[0] + (a1[0] - a0[0]) * t; z = a0[1] + (a1[1] - a0[1]) * t
         if rng.random() < 0.3: continue
-        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=0.35 + rng.random() * 0.25, location=B(x + rng.uniform(-3, 3), 92 + rng.random() * 10, z))
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=12, radius=0.22 + rng.random() * 0.15, location=B(x + rng.uniform(-3, 3), 92 + rng.random() * 10, z))
         bpy.context.active_object.data.materials.append(M['bulb'])
 # dim fill on the stands so the bowl reads, plus a warm rim light on the far wall
 for (x, z), rot in [((0, -70), (0, 1)), ((-80, 20), (1, 0)), ((80, 20), (-1, 0))]:
@@ -343,10 +343,8 @@ for i in RACK_IDS:
         assert abs(a[0] - b[0]) < 2 and abs(a[1] - b[1]) < 2, ('projection mismatch', i, p, a, b)
     entry = meta['racks'].setdefault(str(i), {})
     if 'bg' in ONLY:
-        net = build_net(0)
-        sc.render.use_border = False
+        sc.render.use_border = False   # no net here: the game overlays the rendered net frames
         render(f'{OUT}/bg{i}.webp', q=80)
-        bpy.data.objects.remove(net, do_unlink=True)
     if 'layers' in ONLY:
         # rim + net only, transparent, cropped to their box; lights stay, everything else hidden
         for o in statics: o.hide_render = True
@@ -397,17 +395,17 @@ if 'ball' in ONLY:
             mr = N.new('ShaderNodeMapRange'); mr.inputs['From Min'].default_value = -1; mr.inputs['From Max'].default_value = 1
             L.new(sx.outputs['X'], mr.inputs['Value']); L.new(mr.outputs['Result'], ramp.inputs['Fac']); L.new(ramp.outputs['Color'], p.inputs['Base Color'])
         return m
-    seam = principled('seam', lin('#1a1110'), 0.5)
+    seam = principled('seam', lin('#2a1a12'), 0.55)
     for money in (False, True):
         bpy.ops.mesh.primitive_uv_sphere_add(segments=64, ring_count=32, radius=1, location=(0, 0, 0))
         ball = bpy.context.active_object; bpy.ops.object.shade_smooth(); ball.data.materials.append(ball_mat(money))
         ball.rotation_euler = (0.35, 0.0, 0.5)
         seams = []
         for rot in [(0, 0, 0), (math.pi / 2, 0, 0)]:
-            bpy.ops.mesh.primitive_torus_add(major_radius=1.0, minor_radius=0.025, major_segments=96, minor_segments=8, rotation=rot)
+            bpy.ops.mesh.primitive_torus_add(major_radius=1.0, minor_radius=0.014, major_segments=96, minor_segments=8, rotation=rot)
             seams.append(bpy.context.active_object)
         for side in (-1, 1):
-            bpy.ops.mesh.primitive_torus_add(major_radius=0.72, minor_radius=0.025, major_segments=96, minor_segments=8,
+            bpy.ops.mesh.primitive_torus_add(major_radius=0.72, minor_radius=0.014, major_segments=96, minor_segments=8,
                                              location=(side * 0.69, 0, 0), rotation=(0, math.pi / 2, 0))
             seams.append(bpy.context.active_object)
         for s in seams:
